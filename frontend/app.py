@@ -1,4 +1,6 @@
 import os
+
+import matplotlib.pyplot as plt
 import requests
 import streamlit as st
 
@@ -48,12 +50,73 @@ st.markdown(
     <div class="hero">
         <div class="hero-titulo">🌿 Diagnóstico Difuso Avanzado</div>
         <div class="hero-subtitulo">
-            Ajusta las variables y revisa tanto los porcentajes de riesgo como las recomendaciones de las reglas.
+            Ajusta las variables y revisa tanto los porcentajes de riesgo como las funciones
+            de membresía difusa detrás del diagnóstico.
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
+
+# Colores consistentes para los tres niveles típicos (bajo/medio/alto, etc.)
+PALETA = ["#2e6f40", "#f2b134", "#c1121f"]
+
+# Etiquetas bonitas para mostrar en las leyendas (el back usa nombres internos)
+ETIQUETAS_ENTRADA = {
+    "humedad_suelo": {"seco": "Seco", "optimo": "Óptimo", "encharcado": "Encharcado"},
+    "danio_raiz": {"sana": "Sana", "moderado": "Moderado", "grave": "Grave"},
+    "luz_exposicion": {"baja": "Baja", "moderada": "Moderada", "intensa": "Intensa"},
+    "meses_sin_fertilizar": {"reciente": "Reciente", "moderado": "Moderado", "prolongado": "Prolongado"},
+}
+ETIQUETAS_SALIDA = {"bajo": "Bajo", "medio": "Medio", "alto": "Alto"}
+
+TITULOS_ENTRADA = {
+    "humedad_suelo": "💧 Humedad del suelo",
+    "danio_raiz": "🪵 Daño en la raíz",
+    "luz_exposicion": "☀️ Exposición a la luz",
+    "meses_sin_fertilizar": "🧪 Meses sin fertilizar",
+}
+TITULOS_SALIDA = {
+    "riesgo_pudricion": "🩺 Riesgo de pudrición",
+    "riesgo_falta_agua": "🩺 Necesidad de agua",
+    "riesgo_exceso_luz": "🩺 Exceso de luz",
+    "deficiencia_nutrientes": "🩺 Deficiencia de nutrientes",
+}
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def obtener_funciones_membresia():
+    """Trae del backend los universos y curvas de membresía (son estáticos)."""
+    resp = requests.get(f"{API_URL}/funciones-membresia", timeout=10)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def graficar_membresia(universo, conjuntos, etiquetas, valor_actual=None, titulo=""):
+    """
+    Dibuja las curvas de membresía de una variable, al estilo de los ejemplos
+    de scikit-fuzzy: una curva por conjunto difuso y, opcionalmente, una línea
+    vertical marcando el valor de entrada actual sobre cada curva.
+    """
+    fig, ax = plt.subplots(figsize=(4.2, 2.6))
+
+    for color, (nombre, curva) in zip(PALETA, conjuntos.items()):
+        ax.plot(universo, curva, color=color, linewidth=2, label=etiquetas.get(nombre, nombre))
+
+    if valor_actual is not None:
+        ax.axvline(valor_actual, color="#555555", linewidth=1.2, linestyle="--")
+        ax.plot(valor_actual, 0, marker="v", color="#555555", markersize=7, clip_on=False)
+
+    ax.set_title(titulo, fontsize=10, fontweight="bold")
+    ax.set_ylim(-0.05, 1.05)
+    ax.set_xlim(min(universo), max(universo))
+    ax.legend(fontsize=7, loc="upper right", framealpha=0.9)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.tick_params(labelsize=8)
+    fig.tight_layout()
+    return fig
+
 
 with st.form("formulario_difuso"):
     st.markdown(
@@ -103,6 +166,41 @@ with st.form("formulario_difuso"):
         use_container_width=True,
     )
 
+# Funciones de membresía de las entradas: se muestran siempre, para que el
+# usuario pueda ver cómo están definidos los conjuntos difusos incluso antes
+# de calcular un diagnóstico.
+try:
+    funciones = obtener_funciones_membresia()
+except requests.RequestException as error:
+    funciones = None
+    st.error(f"❌ No se pudieron cargar las funciones de membresía: {error}")
+
+if funciones:
+    st.markdown(
+        '<div class="seccion-titulo">📐 Funciones de Membresía (Entradas)</div>',
+        unsafe_allow_html=True,
+    )
+
+    valores_actuales = {
+        "humedad_suelo": humedad_suelo,
+        "danio_raiz": danio_raiz,
+        "luz_exposicion": luz_exposicion,
+        "meses_sin_fertilizar": meses_sin_fertilizar,
+    }
+
+    cols = st.columns(4)
+    for col, (nombre, datos_var) in zip(cols, funciones["entradas"].items()):
+        with col:
+            fig = graficar_membresia(
+                datos_var["universo"],
+                datos_var["conjuntos"],
+                ETIQUETAS_ENTRADA.get(nombre, {}),
+                valor_actual=valores_actuales[nombre],
+                titulo=TITULOS_ENTRADA.get(nombre, nombre),
+            )
+            st.pyplot(fig, use_container_width=True)
+            plt.close(fig)
+
 if enviar:
     payload = {
         "humedad_suelo": humedad_suelo,
@@ -150,9 +248,48 @@ if enviar:
             st.write(f"**Deficiencia de Nutrientes:** {r_deficiencia}%")
             st.progress(int(r_deficiencia))
 
+        # Gráficas de las funciones de membresía de salida, con el valor
+        # difuminado (crisp) resultante marcado sobre cada curva de riesgo.
+        if funciones:
+            st.markdown(
+                '<div class="seccion-titulo">📐 Funciones de Membresía (Riesgos calculados)</div>',
+                unsafe_allow_html=True,
+            )
+
+            valores_riesgo = {
+                "riesgo_pudricion": r_pudricion,
+                "riesgo_falta_agua": r_falta_agua,
+                "riesgo_exceso_luz": r_exceso_luz,
+                "deficiencia_nutrientes": r_deficiencia,
+            }
+
+            cols_salida = st.columns(4)
+            for col, (nombre, datos_var) in zip(cols_salida, funciones["salidas"].items()):
+                with col:
+                    fig = graficar_membresia(
+                        datos_var["universo"],
+                        datos_var["conjuntos"],
+                        ETIQUETAS_SALIDA,
+                        valor_actual=valores_riesgo[nombre],
+                        titulo=TITULOS_SALIDA.get(nombre, nombre),
+                    )
+                    st.pyplot(fig, use_container_width=True)
+                    plt.close(fig)
+
+        # Detalle de fuzzificación: qué tan "seco", "óptimo", etc. es cada entrada
+        fuzzificacion = resultado.get("fuzzificacion")
+        if fuzzificacion:
+            with st.expander("🔬 Ver grados de pertenencia exactos por conjunto"):
+                for nombre, grados in fuzzificacion.items():
+                    texto = " · ".join(
+                        f"{ETIQUETAS_ENTRADA.get(nombre, {}).get(k, k)}: {v:.2f}"
+                        for k, v in grados.items()
+                    )
+                    st.write(f"**{TITULOS_ENTRADA.get(nombre, nombre)}** — {texto}")
+
         # Sección de mensajes explicativos
         mensajes = resultado.get("mensajes", [])
-        
+
         st.markdown(
             '<div class="seccion-titulo">💬 Recomendaciones y Alertas Activas</div>',
             unsafe_allow_html=True,

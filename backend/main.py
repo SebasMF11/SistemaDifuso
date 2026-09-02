@@ -41,6 +41,20 @@ for consecuente in [riesgo_pudricion, riesgo_falta_agua, riesgo_exceso_luz, defi
     consecuente["medio"] = fuzz.trimf(consecuente.universe, [20, 50, 80])
     consecuente["alto"] = fuzz.trimf(consecuente.universe, [60, 100, 100])
 
+ENTRADAS = {
+    "humedad_suelo": humedad_suelo,
+    "danio_raiz": danio_raiz,
+    "luz_exposicion": luz_exposicion,
+    "meses_sin_fertilizar": meses_sin_fertilizar,
+}
+
+SALIDAS = {
+    "riesgo_pudricion": riesgo_pudricion,
+    "riesgo_falta_agua": riesgo_falta_agua,
+    "riesgo_exceso_luz": riesgo_exceso_luz,
+    "deficiencia_nutrientes": deficiencia_nutrientes,
+}
+
 # BASE DE REGLAS DIFUSAS
 
 reglas = [
@@ -69,11 +83,53 @@ sistema_control = ctrl.ControlSystem(reglas)
 
 # ENDPOINT Y GENERACIÓN DE MENSAJES
 
+
 class EstadoPlantaDifuso(BaseModel):
     humedad_suelo: float
     danio_raiz: float
     luz_exposicion: float
     meses_sin_fertilizar: float
+
+
+def _grados_pertenencia(variable: ctrl.Antecedent, valor: float) -> dict:
+    """Calcula el grado de pertenencia de un valor crisp en cada conjunto difuso."""
+    return {
+        nombre: round(
+            float(fuzz.interp_membership(variable.universe, termino.mf, valor)), 4
+        )
+        for nombre, termino in variable.terms.items()
+    }
+
+
+@app.get("/funciones-membresia")
+def funciones_membresia():
+    """
+    Expone universos y curvas de membresía (estáticos) para poder graficarlos
+    en el frontend, al estilo de los ejemplos de scikit-fuzzy.
+    """
+    return {
+        "entradas": {
+            nombre: {
+                "universo": var.universe.tolist(),
+                "conjuntos": {
+                    termino_nombre: termino.mf.tolist()
+                    for termino_nombre, termino in var.terms.items()
+                },
+            }
+            for nombre, var in ENTRADAS.items()
+        },
+        "salidas": {
+            nombre: {
+                "universo": var.universe.tolist(),
+                "conjuntos": {
+                    termino_nombre: termino.mf.tolist()
+                    for termino_nombre, termino in var.terms.items()
+                },
+            }
+            for nombre, var in SALIDAS.items()
+        },
+    }
+
 
 @app.post("/diagnosticar")
 def diagnosticar_planta(datos: EstadoPlantaDifuso):
@@ -111,10 +167,26 @@ def diagnosticar_planta(datos: EstadoPlantaDifuso):
     elif r_deficiencia > 30 and datos.luz_exposicion < 30 and datos.danio_raiz < 4:
         mensajes.append("🌱 **Posible etiolación (Sombra):** La planta recibe poca luz y puede estar estirándose buscando sol. Ubícala cerca de una ventana.")
 
+    # Grados de pertenencia de las entradas actuales en cada conjunto difuso
+    # (útil para dibujar la línea/punto de "dónde caes" sobre cada curva)
+    fuzzificacion = {
+        "humedad_suelo": _grados_pertenencia(humedad_suelo, datos.humedad_suelo),
+        "danio_raiz": _grados_pertenencia(danio_raiz, datos.danio_raiz),
+        "luz_exposicion": _grados_pertenencia(luz_exposicion, datos.luz_exposicion),
+        "meses_sin_fertilizar": _grados_pertenencia(meses_sin_fertilizar, datos.meses_sin_fertilizar),
+    }
+
     return {
         "riesgo_pudricion": r_pudricion,
         "riesgo_falta_agua": r_falta_agua,
         "riesgo_exceso_luz": r_exceso_luz,
         "deficiencia_nutrientes": r_deficiencia,
         "mensajes": mensajes,
+        "fuzzificacion": fuzzificacion,
+        "entradas": {
+            "humedad_suelo": datos.humedad_suelo,
+            "danio_raiz": datos.danio_raiz,
+            "luz_exposicion": datos.luz_exposicion,
+            "meses_sin_fertilizar": datos.meses_sin_fertilizar,
+        },
     }
